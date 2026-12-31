@@ -68,10 +68,7 @@ pub async fn get_watch_history(
 }
 
 #[tauri::command]
-pub async fn toggle_bookmark(
-    state: State<'_, AppState>,
-    item: AnimeItem,
-) -> Result<bool, String> {
+pub async fn toggle_bookmark(state: State<'_, AppState>, item: AnimeItem) -> Result<bool, String> {
     let core = state.core().await?;
     core.toggle_bookmark(item).await.map_err(|e| e.to_string())
 }
