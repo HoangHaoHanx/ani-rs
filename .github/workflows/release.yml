@@ -132,7 +132,7 @@ jobs:
           for apk in $(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk"); do
             base=$(basename "$apk" .apk)
             aligned="$RUNNER_TEMP/${base}-aligned.apk"
-            signed="dist-apk/${base}-signed.apk"
+            signed="dist-apk/ani-rs-android-arm64-signed.apk"
             "$ZIPALIGN" -v -p 4 "$apk" "$aligned"
             "$APKSIGNER" sign --ks "$KEYSTORE_FILE" \
               --ks-key-alias "$ALIAS_NAME" \

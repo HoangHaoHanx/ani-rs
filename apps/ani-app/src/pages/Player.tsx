@@ -229,16 +229,16 @@ export const Player: React.FC<PlayerPageProps> = ({
             ))}
           </div>
 
-          {stream.format !== "iframe" && (
-            <button
-              type="button"
-              onClick={handleOpenExternalNow}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
-              Mở bằng mpv / VLC
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleOpenExternalNow}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
+            {stream.format === "iframe"
+              ? "Mở cửa sổ Player rời"
+              : "Mở bằng mpv / VLC"}
+          </button>
         </div>
       )}
 

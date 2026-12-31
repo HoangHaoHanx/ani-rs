@@ -200,6 +200,53 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, [format, effectiveUrl, initialPositionSec, reportCurrentProgress]);
 
+  // Phím tắt bàn phím cho bản Máy tính (Desktop Windows / Linux / macOS)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+      if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        const el = containerRef.current;
+        if (el) {
+          if (!document.fullscreenElement) {
+            el.requestFullscreen().catch(() => {});
+          } else {
+            document.exitFullscreen().catch(() => {});
+          }
+        }
+        return;
+      }
+
+      if (format === "iframe") return;
+      const v = videoRef.current;
+      if (!v) return;
+
+      if (e.key === " " || e.key === "k") {
+        e.preventDefault();
+        if (v.paused) v.play().catch(() => {});
+        else v.pause();
+      } else if (e.key === "ArrowLeft" || e.key === "j") {
+        e.preventDefault();
+        v.currentTime = Math.max(0, v.currentTime - 10);
+        setSeekBadge("-10s");
+        window.setTimeout(() => setSeekBadge(null), 650);
+      } else if (e.key === "ArrowRight" || e.key === "l") {
+        e.preventDefault();
+        v.currentTime = Math.min(v.duration || Infinity, v.currentTime + 10);
+        setSeekBadge("+10s");
+        window.setTimeout(() => setSeekBadge(null), 650);
+      } else if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        v.muted = !v.muted;
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [format]);
+
   // Theo dõi trạng thái Fullscreen & tự động khóa xoay ngang trên Mobile
   useEffect(() => {
     const onFsChange = () => {

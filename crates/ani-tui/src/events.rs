@@ -150,11 +150,50 @@ pub fn handle_key_event(
             }
             KeyCode::Char('s') => {
                 if let Some(next_srv) = app.cycle_server() {
+                    let srv_label = app
+                        .available_servers
+                        .iter()
+                        .find(|s| s.is_active)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| next_srv.clone());
+
+                    if let Some(ref detail) = app.current_detail {
+                        if let Some(ep) = detail.episodes.get(app.selected_ep_idx) {
+                            app.is_loading = true;
+                            app.status_msg = format!(
+                                "Đang đổi sang Server {} cho {} - Tập {}...",
+                                srv_label, detail.title, ep.name
+                            );
+                            let c = core.clone();
+                            let t = tx.clone();
+                            let anime_id = detail.id.clone();
+                            let title = detail.title.clone();
+                            let poster_url = detail.poster_url.clone();
+                            let ep_id = ep.id.clone();
+                            let ep_name = ep.name.clone();
+                            tokio::spawn(async move {
+                                let result = c
+                                    .get_stream_url(&ep_id, Some(&next_srv))
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = t.send(AsyncEvent::StreamReady {
+                                    anime_id,
+                                    title,
+                                    poster_url,
+                                    ep_id,
+                                    ep_name,
+                                    result,
+                                });
+                            });
+                            return;
+                        }
+                    }
                     app.status_msg =
-                        format!("Đã chuyển sang server: {next_srv} (nhấn Enter để phát)");
+                        format!("Đã chuyển sang server: {srv_label} (nhấn Enter để phát)");
                 } else {
                     app.status_msg =
-                        "Hãy mở phát một tập trước để tải danh sách server.".to_string();
+                        "Hãy mở phát một tập trước để tải danh sách server (DU / DU #2 / HDX)."
+                            .to_string();
                 }
             }
             KeyCode::Enter => match app.focus {

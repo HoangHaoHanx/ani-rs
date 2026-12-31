@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 export interface AnimeItem {
   id: string;
@@ -174,14 +175,25 @@ export const api = {
     positionSec: number,
     preferredPkg = "is.xyz.mpv"
   ) => {
-    // Trên Android WebView / Chrome Mobile, có thể bắn trực tiếp Android Intent URI sang mpv-android / VLC
+    const lower = proxyUrl.toLowerCase();
+    const isDirectMedia =
+      lower.startsWith("http://127.0.0.1:") ||
+      lower.startsWith("http://localhost:") ||
+      lower.includes(".m3u8") ||
+      lower.includes(".mp4");
+
     const isAndroid = /Android/i.test(navigator.userAgent);
     if (isAndroid && isTauriRuntime()) {
-      const stripped = proxyUrl.replace(/^https?:\/\//, "");
-      const pkgPart = preferredPkg && preferredPkg !== "auto" ? `package=${preferredPkg};` : "";
-      const safeTitle = encodeURIComponent(title);
-      const intentUri = `intent://${stripped}#Intent;scheme=http;type=application/x-mpegURL;${pkgPart}S.title=${safeTitle};end`;
-      window.location.href = intentUri;
+      if (isDirectMedia) {
+        const scheme = lower.startsWith("https://") ? "https" : "http";
+        const stripped = proxyUrl.replace(/^https?:\/\//, "");
+        const pkgPart =
+          preferredPkg && preferredPkg !== "auto" ? `package=${preferredPkg};` : "";
+        const safeTitle = encodeURIComponent(title);
+        window.location.href = `intent://${stripped}#Intent;scheme=${scheme};type=application/x-mpegURL;${pkgPart}S.title=${safeTitle};end`;
+        return;
+      }
+      await openUrl(proxyUrl);
       return;
     }
 
