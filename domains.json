@@ -1,0 +1,29 @@
+{
+  "provider": "avs",
+  "updated_at": "2026-12-31T00:00:00Z",
+  "primary": "https://animevietsub.zone",
+  "upstream_feeds": [
+    "https://raw.githubusercontent.com/animevsubtv/data-animevsub-ext/master/transform.json"
+  ],
+  "shortlink_redirects": [
+    "https://bit.ly/animevietsubtv"
+  ],
+  "mirrors": [
+    "https://animevietsub.zone",
+    "https://animevietsub.bid",
+    "https://animevietsub.best",
+    "https://animevietsub.news",
+    "https://animevietsub.sale",
+    "https://animevietsub.nl",
+    "https://animevietsub.li",
+    "https://animevietsub.work",
+    "https://animevietsub.cam",
+    "https://animevietsub.lol"
+  ],
+  "fingerprints": [
+    "TPostMv",
+    "MovieList",
+    "animevietsub",
+    "list-episode"
+  ]
+}

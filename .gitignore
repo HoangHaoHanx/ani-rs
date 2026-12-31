@@ -1,0 +1,16 @@
+/target
+**/target
+**/node_modules
+**/dist
+apps/ani-app/src-tauri/gen/android/.gradle
+apps/ani-app/src-tauri/gen/android/build
+apps/ani-app/src-tauri/gen/android/app/build
+apps/ani-app/src-tauri/gen/android/local.properties
+*.keystore
+*.jks
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+.env
+.env.local

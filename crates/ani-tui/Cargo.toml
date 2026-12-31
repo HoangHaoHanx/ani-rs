@@ -1,0 +1,27 @@
+[package]
+name = "ani-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Terminal UI (PC & Termux) and Local Dev Bridge for ani-rs"
+
+[[bin]]
+name = "ani-tui"
+path = "src/main.rs"
+
+[dependencies]
+ani-core = { path = "../ani-core" }
+tokio.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+clap.workspace = true
+directories.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

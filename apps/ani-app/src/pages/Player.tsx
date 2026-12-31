@@ -1,0 +1,251 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  ExternalLink,
+  Server,
+  SkipBack,
+  SkipForward,
+  Loader2,
+  AlertCircle,
+} from "lucide-react";
+import {
+  api,
+  type AnimeDetail,
+  type AppSettings,
+  type Episode,
+  type PlayableStream,
+} from "../lib/tauri";
+import { VideoPlayer } from "../components/VideoPlayer";
+import { EpisodeGrid } from "../components/EpisodeGrid";
+
+interface PlayerPageProps {
+  detail: AnimeDetail;
+  episode: Episode;
+  initialPositionSec: number;
+  onBackToDetail: () => void;
+  onChangeEpisode: (ep: Episode) => void;
+}
+
+export const Player: React.FC<PlayerPageProps> = ({
+  detail,
+  episode,
+  initialPositionSec,
+  onBackToDetail,
+  onChangeEpisode,
+}) => {
+  const [stream, setStream] = useState<PlayableStream | null>(null);
+  const [selectedServer, setSelectedServer] = useState<string | null>(null);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [extPlayerNotice, setExtPlayerNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedServer(null);
+  }, [episode.id]);
+
+  useEffect(() => {
+    api.getSettings().then(setSettings).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setExtPlayerNotice(null);
+
+    api
+      .getStreamUrl(episode.id, selectedServer)
+      .then(async (res) => {
+        if (cancelled) return;
+        setStream(res);
+
+        // Nếu người dùng cấu hình chế độ External Player mặc định (mpv-android / VLC)
+        const cfg = settings ?? (await api.getSettings().catch(() => null));
+        if (cfg?.player_mode === "external") {
+          try {
+            await api.openExternalPlayer(
+              res.proxy_url,
+              `${detail.title} - Tập ${episode.name}`,
+              initialPositionSec,
+              cfg.external_player_pkg
+            );
+            setExtPlayerNotice(
+              `Đã chuyển luồng Local Proxy sang trình phát ngoài (${cfg.external_player_pkg || "mpv/VLC"}).`
+            );
+          } catch (e) {
+            setExtPlayerNotice(
+              `Không mở tự động được trình phát ngoài: ${
+                e instanceof Error ? e.message : String(e)
+              }. Đang phát bằng trình phát trong App.`
+            );
+          }
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [episode.id, selectedServer, detail.title, episode.name, initialPositionSec, settings]);
+
+  const handleSaveProgress = useCallback(
+    (positionSec: number, durationSec: number) => {
+      api
+        .saveWatchProgress({
+          anime_id: detail.id,
+          provider: "avs",
+          title: detail.title,
+          poster_url: detail.poster_url,
+          ep_id: episode.id,
+          ep_name: episode.name,
+          position_sec: positionSec,
+          duration_sec: durationSec,
+          updated_at: Math.floor(Date.now() / 1000),
+        })
+        .catch(() => {});
+    },
+    [detail.id, detail.title, detail.poster_url, episode.id, episode.name]
+  );
+
+  const currentIdx = detail.episodes.findIndex((e) => e.id === episode.id);
+  const prevEp = currentIdx > 0 ? detail.episodes[currentIdx - 1] : null;
+  const nextEp =
+    currentIdx >= 0 && currentIdx < detail.episodes.length - 1
+      ? detail.episodes[currentIdx + 1]
+      : null;
+
+  const handleOpenExternalNow = async () => {
+    if (!stream) return;
+    try {
+      await api.openExternalPlayer(
+        stream.proxy_url,
+        `${detail.title} - Tập ${episode.name}`,
+        initialPositionSec,
+        settings?.external_player_pkg || "is.xyz.mpv"
+      );
+      setExtPlayerNotice("Đã gửi Intent mở luồng qua trình phát ngoài (mpv / VLC).");
+    } catch (err) {
+      setExtPlayerNotice(
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-5 pb-8">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onBackToDetail}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-700"
+        >
+          <ArrowLeft className="w-4 h-4" /> {detail.title}
+        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!prevEp}
+            onClick={() => prevEp && onChangeEpisode(prevEp)}
+            className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-800 disabled:opacity-40 px-2.5 py-1.5 text-xs text-zinc-200"
+          >
+            <SkipBack className="w-3.5 h-3.5" /> Tập trước
+          </button>
+          <button
+            type="button"
+            disabled={!nextEp}
+            onClick={() => nextEp && onChangeEpisode(nextEp)}
+            className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-800 disabled:opacity-40 px-2.5 py-1.5 text-xs text-zinc-200"
+          >
+            Tập tiếp <SkipForward className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Khung Video Player */}
+      {loading && (
+        <div className="aspect-video w-full rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col items-center justify-center gap-2">
+          <Loader2 className="w-8 h-8 text-violet-400 animate-spin" />
+          <p className="text-xs text-zinc-400">
+            Đang giải mã luồng HLS & khởi tạo Local Proxy cho Tập {episode.name}...
+          </p>
+        </div>
+      )}
+
+      {!loading && error && (
+        <div className="rounded-2xl border border-rose-700/50 bg-rose-950/30 p-6 space-y-2 text-center">
+          <AlertCircle className="w-8 h-8 text-rose-400 mx-auto" />
+          <p className="text-xs sm:text-sm text-rose-200">{error}</p>
+        </div>
+      )}
+
+      {!loading && stream && (
+        <VideoPlayer
+          streamUrl={stream.proxy_url}
+          format={stream.format}
+          title={`${detail.title} — Tập ${episode.name}`}
+          initialPositionSec={initialPositionSec}
+          onSaveProgress={handleSaveProgress}
+          onEnded={() => {
+            if (nextEp) onChangeEpisode(nextEp);
+          }}
+        />
+      )}
+
+      {extPlayerNotice && (
+        <div className="rounded-xl border border-violet-500/40 bg-violet-950/30 px-3.5 py-2.5 text-xs text-violet-200">
+          {extPlayerNotice}
+        </div>
+      )}
+
+      {/* Thanh chọn Server & mở External Player (mpv-android / VLC) */}
+      {stream && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-zinc-900/90 border border-zinc-800 p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-zinc-400">
+              <Server className="w-3.5 h-3.5 text-violet-400" /> Server:
+            </span>
+            {stream.servers.map((srv) => (
+              <button
+                key={srv.id}
+                type="button"
+                onClick={() => setSelectedServer(srv.id)}
+                className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
+                  srv.is_active
+                    ? "bg-violet-600 text-white"
+                    : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
+                }`}
+              >
+                {srv.name}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOpenExternalNow}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
+            Mở bằng mpv / VLC
+          </button>
+        </div>
+      )}
+
+      {/* Lưới chọn nhanh tập khác */}
+      <EpisodeGrid
+        episodes={detail.episodes}
+        activeEpId={episode.id}
+        onSelectEpisode={onChangeEpisode}
+      />
+    </div>
+  );
+};

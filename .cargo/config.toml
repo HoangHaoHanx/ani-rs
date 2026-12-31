@@ -1,0 +1,7 @@
+[build]
+# Giới hạn 2 luồng biên dịch để tránh tràn RAM/CPU trên điện thoại Android (Termux)
+jobs = 2
+
+[target.aarch64-linux-android]
+# Khắc phục lỗi Android 14+ ARM64 Scudo Tagged Pointers trong multi-threaded ld.lld trên Termux
+rustflags = ["-C", "link-arg=-Wl,--threads=1"]

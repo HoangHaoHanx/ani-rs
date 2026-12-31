@@ -1,0 +1,335 @@
+================================================================================
+PROJECT SPECIFICATION & AI AGENT CONTEXT: ani-rs
+(Cross-Platform Rust Anime Streamer: Core + TUI + Android & Desktop App)
+================================================================================
+
+1. TỔNG QUAN DỰ ÁN (PROJECT OVERVIEW)
+--------------------------------------------------------------------------------
+- Tên dự án: ani-rs (Tên trung lập, an toàn cho GitHub, không gắn cứng tên web).
+- Mục tiêu: Xây dựng hệ sinh thái xem anime mã nguồn mở dùng chung MỘT lõi Rust
+  duy nhất (`ani-core`), biên dịch và chạy mượt trên cả 3 nền tảng:
+  1. Terminal (PC & Termux)        -> `crates/ani-tui` (Ratatui)
+  2. Mobile App (Android APK)      -> `apps/ani-app` (Tauri v2 + React/TS)
+  3. Desktop App (Win/Mac/Linux)   -> `apps/ani-app` (Build chung từ Tauri v2)
+- Nguồn mặc định: AnimeVietSub (tách rời hoàn toàn dưới dạng một Provider).
+- Nguyên tắc cốt lõi:
+  * Không phụ thuộc thư viện C hệ thống (100% Pure Rust hoặc `bundled`) để biên
+    dịch chéo mượt mà cho Android NDK & Termux.
+  * Không hardcode tên miền nguồn trong mã nguồn.
+  * Tách biệt tuyệt đối giữa Logic (`ani-core`) và Giao diện (`ani-tui`, `ani-app`).
+
+2. KIẾN TRÚC MONOREPO / CARGO WORKSPACE
+--------------------------------------------------------------------------------
+ani-rs/
+├── Cargo.toml                        # Workspace root (shared dependencies)
+├── PROJECT_SPEC.txt                  # Tài liệu đặc tả này (Context cho AI Agent)
+├── CLAUDE.md                         # (Tùy chọn) Symlink tới PROJECT_SPEC.txt
+├── domains.json                      # File cấu hình domain (host trên GitHub Raw)
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                    # cargo fmt, clippy, test cho toàn workspace
+│       └── release.yml               # Tự build TUI, Desktop & Android APK
+├── crates/
+│   ├── ani-core/                     # THƯ VIỆN LÕI (KHÔNG phụ thuộc UI/Tauri/Ratatui)
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       ├── lib.rs                # Export public API & AniCore facade
+│   │       ├── error.rs              # CoreError (thiserror)
+│   │       ├── models.rs             # Struct dữ liệu chuẩn (Serialize/Deserialize)
+│   │       ├── config.rs             # Cấu hình & đường dẫn data_dir đa nền tảng
+│   │       ├── db.rs                 # SQLite (WAL mode, migrations, history, cache)
+│   │       ├── network.rs            # HTTP Client (rustls) + DoH (1.1.1.1) + Retry
+│   │       ├── resolver.rs           # Cơ chế tự dò & kiểm tra domain 4 lớp
+│   │       ├── proxy.rs              # Local HLS Proxy (Axum) + CORS + Stream + Rewrite
+│   │       ├── player.rs             # Launcher cho PC (mpv) & Termux (am start)
+│   │       └── providers/
+│   │           ├── mod.rs            # Trait Provider chuẩn
+│   │           └── avs.rs            # Triển khai nguồn AnimeVietSub
+│   └── ani-tui/                      # GIAO DIỆN TERMINAL (PC & Termux)
+│       ├── Cargo.toml
+│       └── src/
+│           ├── main.rs               # CLI args (clap) + khởi chạy TUI
+│           ├── app.rs                # State machine (Search, List, Info, Watch)
+│           ├── ui.rs                 # Render layout Ratatui
+│           └── events.rs             # Xử lý phím tắt & kênh async (mpsc)
+└── apps/
+    └── ani-app/                      # APP ANDROID & DESKTOP (Tauri v2 + React)
+        ├── package.json              # React 19, Vite, Tailwind CSS, hls.js, lucide-react
+        ├── vite.config.ts
+        ├── src/
+        │   ├── main.tsx
+        │   ├── App.tsx               # Router + xử lý sự kiện resume trên Android
+        │   ├── lib/
+        │   │   └── tauri.ts          # Typed wrapper gọi Tauri Commands
+        │   ├── pages/
+        │   │   ├── Home.tsx          # Banner, Continue Watching, Mới cập nhật
+        │   │   ├── Search.tsx        # Tìm kiếm (debounce) + Bộ lọc
+        │   │   ├── Detail.tsx        # Thông tin phim, Bookmark, Lưới tập
+        │   │   ├── Player.tsx        # Trình phát HLS + Fullscreen + Gestures
+        │   │   └── Settings.tsx      # Custom Domain, Test kết nối, Player mode, DoH
+        │   └── components/
+        │       ├── AnimeCard.tsx
+        │       ├── EpisodeGrid.tsx
+        │       └── VideoPlayer.tsx   # Wrapper hls.js + lưu tiến độ mỗi 10s
+        └── src-tauri/                # Rust Bridge cho Tauri v2
+            ├── Cargo.toml            # Phụ thuộc vào `ani-core`
+            ├── tauri.conf.json       # App ID, Permissions, Android config
+            ├── capabilities/         # Tauri v2 capability JSON files
+            ├── gen/android/          # Project Gradle/Android do Tauri sinh ra
+            │   └── app/src/main/
+            │       ├── AndroidManifest.xml
+            │       └── res/xml/network_security_config.xml
+            └── src/
+                ├── lib.rs            # Entry point (mobile_entry_point) & AppState
+                ├── main.rs           # Desktop entry point
+                └── commands.rs       # Tauri Commands nối Frontend <-> ani-core
+
+3. TECH STACK & QUY TẮC CHỌN CRATE (CHỐNG LỖI BUILD CHÉO)
+--------------------------------------------------------------------------------
+[Rust Core & TUI]
+- Async Runtime:    tokio (features = ["full"])
+- HTTP Client:      reqwest (default-features = false, features = ["rustls-tls",
+                    "cookies", "gzip", "brotli", "stream", "json"])
+                    *** CẤM TUYỆT ĐỐI dùng `native-tls` hoặc `openssl-sys` ***
+- DNS-over-HTTPS:   hickory-resolver (features = ["dns-over-https-rustls"])
+- HTML Parsing:     scraper, regex
+- Local HLS Proxy:  axum, tower-http (features = ["cors"]), futures-util, base64
+- Database:         rusqlite (features = ["bundled"]) -> Tự build SQLite C tĩnh,
+                    không lỗi thiếu libsqlite3 trên Android NDK & Termux.
+- TUI Framework:    ratatui, crossterm
+- CLI & Config:     clap (derive), serde, serde_json, toml, directories
+- Error & Logging:  thiserror (`ani-core`), anyhow (`ani-tui`), tracing
+
+[Android & Desktop App - Tauri v2]
+- Core:             tauri v2 (`tauri-cli` v2)
+- Frontend:         React 19 + TypeScript + Vite + Tailwind CSS
+- Video Playback:   hls.js (phát trong WebView qua Local HLS Proxy)
+- Android Plugins:  tauri-plugin-os, tauri-plugin-opener (hoặc custom Intent plugin
+                    để gọi `mpv-android` / VLC / MX Player)
+
+4. ĐẶC TẢ CHI TIẾT CÁC MODULE CỐT LÕI (`crates/ani-core`)
+--------------------------------------------------------------------------------
+A. Data Models (`models.rs`)
+   Tất cả struct phải derive `Debug, Clone, Serialize, Deserialize`:
+   - `AnimeItem`: `{ id, title, alt_title, poster_url, latest_ep, rating, year }`
+   - `AnimeDetail`: `{ id, title, alt_title, poster_url, synopsis, genres: Vec<String>,
+                      status, year, rating, episodes: Vec<Episode> }`
+   - `Episode`: `{ id, name, slug, number: f32 }`
+   - `StreamSource`: `{ url, headers: HashMap<String, String>, format: StreamFormat,
+                       servers: Vec<ServerOption> }`
+   - `ServerOption`: `{ id, name, is_active: bool }`
+   - `WatchProgress`: `{ anime_id, provider, title, poster_url, ep_id, ep_name,
+                        position_sec: u64, duration_sec: u64, updated_at: i64 }`
+
+B. Đường dẫn lưu trữ đa nền tảng (`config.rs`)
+   - KHÔNG hardcode `~/.config/`.
+   - `AniCore::new(data_dir: PathBuf)` nhận đường dẫn từ ứng dụng gọi nó:
+     * `ani-tui`: dùng `directories::ProjectDirs` (hoặc `$HOME/.config/ani-rs`).
+     * `ani-app` (Android/Desktop): lấy từ `app.path().app_data_dir()` của Tauri.
+
+C. Network & DNS-over-HTTPS (`network.rs`)
+   - Tích hợp custom DNS Resolver dùng `hickory-resolver` trỏ Cloudflare DoH
+     (`1.1.1.1`) / Google DoH (`8.8.8.8`) để vượt chặn DNS nhà mạng Việt Nam mà
+     không cần VPN. Có cơ chế fallback về DNS hệ thống nếu DoH lỗi.
+   - Bật `cookie_store(true)`, timeout 15 giây, User-Agent trình duyệt chuẩn.
+   - Có cơ chế Retry (tối đa 2-3 lần với backoff ngắn) cho lỗi mạng tạm thời.
+
+D. Cơ chế tự dò Domain 4 lớp (`resolver.rs`)
+   Thứ tự ưu tiên khi khởi chạy hoặc khi request gặp lỗi kết nối:
+   1. Custom URL người dùng tự nhập (CLI `--url` hoặc Settings trong App).
+   2. Cache domain sống gần nhất lưu trong bảng `kv_cache` của SQLite (TTL 12h).
+   3. Tải file `domains.json` từ GitHub Raw để lấy `primary` và danh sách `mirrors`.
+   4. Tự động theo dõi HTTP Redirect (301/302): kiểm tra `response.url().origin()`,
+      nếu khác domain cũ thì tự cập nhật lại cache.
+   - **Kiểm tra Dấu vân tay HTML (HTML Fingerprint):**
+     Không chỉ check `status == 200` (vì trang chặn của nhà mạng VN cũng trả về 200).
+     Bắt buộc kiểm tra HTML trả về có chứa selector/từ khóa đặc trưng của nguồn
+     thì mới công nhận domain sống.
+
+E. Local HLS Proxy (`proxy.rs`) - MODULE QUAN TRỌNG NHẤT
+   - Chạy Axum HTTP server cục bộ tại `127.0.0.1:0` (để OS tự cấp cổng trống,
+     tránh xung đột cổng). Trả về `port: u16` và `ProxyHandle` để quản lý.
+   - **Bắt buộc bật CORS:** `Access-Control-Allow-Origin: *`, cho phép các method
+     `GET, HEAD, OPTIONS` để `hls.js` trong Android WebView đọc được luồng.
+   - **Health-check Endpoint:** `GET /health` -> trả `200 OK` (dùng cho Android
+     kiểm tra proxy còn sống hay không sau khi app resume từ nền).
+   - **Xử lý Playlist (`GET /playlist?url=<b64>&ref=<b64>`):**
+     * Tải file `.m3u8` gốc với đầy đủ `Referer` / `Origin` / `User-Agent`.
+     * Hỗ trợ cả **Master Playlist** (chứa sub-playlist độ phân giải khác nhau ->
+       rewrite đệ quy trỏ lại về `/playlist`) và **Media Playlist** (chứa các
+       phân đoạn video -> rewrite trỏ về `/segment`).
+     * Chuyển đổi chính xác cả URL tương đối (`seg1.ts`, `/path/seg1.ts`) lẫn
+       URL tuyệt đối (`https://...`) dựa trên Base URL của playlist gốc.
+     * Rewrite cả thuộc tính `URI="..."` trong thẻ `#EXT-X-KEY` (mã hóa AES-128)
+       đi qua `/segment` để không bị lỗi 403 khi tải khóa giải mã.
+   - **Xử lý Phân đoạn (`GET /segment?url=<b64>&ref=<b64>`):**
+     * **Streaming Zero-Copy:** Dùng `response.bytes_stream()` đẩy thẳng vào
+       `axum::body::Body::from_stream` để giữ RAM cực thấp (không load cả file
+       vào RAM).
+     * Chuyển tiếp header `Range` (hỗ trợ tua nhanh nếu là luồng MP4).
+     * **Xử lý phân đoạn giả đuôi ảnh (Fake PNG/GIF header):** Nhiều nguồn anime
+       VN chèn vài byte rác (header PNG/GIF) vào đầu file `.ts` để lách CDN.
+       Nếu phát hiện chữ ký byte không bắt đầu bằng sync byte `0x47` của MPEG-TS,
+       tự động tìm và cắt bỏ phần header giả ở chunk đầu tiên trước khi stream.
+
+F. Cơ sở dữ liệu cục bộ (`db.rs` - SQLite)
+   - Bật `PRAGMA journal_mode = WAL;` và `PRAGMA busy_timeout = 5000;`.
+   - Mọi thao tác SQLite trong môi trường async PHẢI bọc trong
+     `tokio::task::spawn_blocking` để không block Tokio runtime.
+   - Schema chuẩn:
+     ```sql
+     CREATE TABLE IF NOT EXISTS watch_history (
+         anime_id TEXT NOT NULL,
+         provider TEXT NOT NULL,
+         title TEXT NOT NULL,
+         poster_url TEXT NOT NULL,
+         ep_id TEXT NOT NULL,
+         ep_name TEXT NOT NULL,
+         position_sec INTEGER NOT NULL DEFAULT 0,
+         duration_sec INTEGER NOT NULL DEFAULT 0,
+         updated_at INTEGER NOT NULL,
+         PRIMARY KEY (anime_id, provider)
+     );
+     CREATE INDEX IF NOT EXISTS idx_history_updated ON watch_history(updated_at DESC);
+
+     CREATE TABLE IF NOT EXISTS bookmarks (
+         anime_id TEXT NOT NULL,
+         provider TEXT NOT NULL,
+         title TEXT NOT NULL,
+         poster_url TEXT NOT NULL,
+         added_at INTEGER NOT NULL,
+         PRIMARY KEY (anime_id, provider)
+     );
+
+     CREATE TABLE IF NOT EXISTS kv_cache (
+         key TEXT PRIMARY KEY,
+         value_json TEXT NOT NULL,
+         expires_at INTEGER NOT NULL
+     );
+
+     CREATE TABLE IF NOT EXISTS settings (
+         key TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+     );
+     ```
+
+5. ĐẶC TẢ CHI TIẾT APP ANDROID & DESKTOP (`apps/ani-app` - Tauri v2)
+--------------------------------------------------------------------------------
+A. Cấu hình BẮT BUỘC cho Android (Tránh lỗi chạy thực tế)
+   1. **Cho phép Cleartext chỉ riêng cho Localhost (`network_security_config.xml`):**
+      Android 9+ mặc định chặn HTTP thường. WebView gọi `http://127.0.0.1:<port>`
+      sẽ lỗi ngay nếu thiếu file `res/xml/network_security_config.xml`:
+      ```xml
+      <?xml version="1.0" encoding="utf-8"?>
+      <network-security-config>
+          <base-config cleartextTrafficPermitted="false" />
+          <domain-config cleartextTrafficPermitted="true">
+              <domain includeSubdomains="false">127.0.0.1</domain>
+              <domain includeSubdomains="false">localhost</domain>
+          </domain-config>
+      </network-security-config>
+      ```
+      Và khai báo `android:networkSecurityConfig="@xml/network_security_config"`
+      trong thẻ `<application>` của `AndroidManifest.xml`.
+   2. **Permissions (`AndroidManifest.xml`):**
+      - `android.permission.INTERNET`
+      - `android.permission.ACCESS_NETWORK_STATE`
+      - `android.permission.WAKE_LOCK` (giữ màn hình sáng khi xem phim)
+   3. **Vòng đời ứng dụng (Android Lifecycle):**
+      - Khi người dùng thoát ra màn hình chính rồi quay lại app (`visibilitychange`),
+        Frontend gọi lệnh kiểm tra `/health` của Local HLS Proxy. Nếu OS đã kill
+        server cục bộ, Rust tự khởi động lại proxy và trả về port mới.
+   4. **Trải nghiệm Video trên Mobile:**
+      - Fullscreen: Tự xoay ngang (Landscape) và ẩn thanh trạng thái/điều hướng
+        (Immersive Mode). Khi thoát Fullscreen thì trả về dọc (Portrait).
+      - Thao tác cảm ứng: Chạm đúp trái/phải để tua +/- 10 giây; vuốt lên/xuống
+        trái/phải để chỉnh độ sáng/âm lượng (tùy chọn nâng cao).
+      - Lưu tiến độ xem (`position_sec`) định kỳ mỗi 10 giây và khi pause/thoát.
+   5. **Hai chế độ phát Video:**
+      - **Mặc định (In-App):** Dùng `hls.js` phát ngay trong WebView qua Local Proxy.
+      - **Ngoài (External Player):** Bắn Android Intent (`ACTION_VIEW`, MIME
+        `application/x-mpegURL` hoặc `video/*`) mở `mpv-android`
+        (`is.xyz.mpv/.MPVActivity`), VLC hoặc MX Player với URL Local Proxy.
+
+B. Hợp đồng Tauri Commands (`src-tauri/src/commands.rs`)
+   Frontend chỉ giao tiếp với `ani-core` thông qua các lệnh sau (tất cả trả về
+   `Result<T, String>`):
+   - `get_home() -> HomeData`
+   - `search_anime(query: String, page: u32) -> Vec<AnimeItem>`
+   - `get_anime_detail(anime_id: String) -> AnimeDetail`
+   - `get_stream_url(ep_id: String, server_id: Option<String>) -> PlayableStream`
+     *(Trả về URL đã bọc qua Local HLS Proxy `http://127.0.0.1:<port>/playlist?...`)*
+   - `save_watch_progress(progress: WatchProgress) -> ()`
+   - `get_watch_history(limit: u32) -> Vec<WatchProgress>`
+   - `toggle_bookmark(item: AnimeItem) -> bool`
+   - `get_bookmarks() -> Vec<AnimeItem>`
+   - `get_settings() -> AppSettings`
+   - `update_settings(settings: AppSettings) -> ()`
+   - `test_domain_connection(url: String) -> DomainStatus`
+   - `ensure_proxy_alive() -> u16` (Trả về port hiện tại của Local Proxy)
+
+C. Yêu cầu môi trường Build Android (cho Developer & CI)
+   - Rust targets: `rustup target add aarch64-linux-android armv7-linux-androideabi`
+   - Cài đặt: Java 17+, Android SDK, Android NDK (khai báo `ANDROID_HOME`, `NDK_HOME`).
+   - Lệnh khởi tạo & chạy: `cargo tauri android init`, `cargo tauri android dev`,
+     `cargo tauri android build --apk` (cần cấu hình Keystore để ký bản Release).
+
+6. ĐẶC TẢ CHI TIẾT BẢN TERMINAL (`crates/ani-tui`)
+--------------------------------------------------------------------------------
+- Layout 3 vùng (Ratatui): Thanh tìm kiếm (trên), Danh sách kết quả (trái),
+  Thông tin chi tiết + Lưới chọn tập (phải), Thanh trạng thái (dưới: Proxy port,
+  Player, phím tắt).
+- Phím tắt chuẩn Vim/CLI: `/` tìm kiếm, `j/k` hoặc mũi tên di chuyển, `Enter` xem,
+  `s` đổi server, `b` lưu bookmark, `h` xem lịch sử, `q` thoát.
+- Tự nhận diện Termux qua biến môi trường `TERMUX_VERSION`:
+  * Trên Termux: Gọi `am start -n is.xyz.mpv/.MPVActivity -a android.intent.action.VIEW -d <proxy_url>`
+  * Trên PC: Gọi trực tiếp `mpv <proxy_url>` (truyền thêm `--start=<position_sec>`).
+
+7. LỘ TRÌNH PHÁT TRIỂN (MILESTONES)
+--------------------------------------------------------------------------------
+- Phase 1 (Core Foundation): Dựng Cargo Workspace, viết `error.rs`, `models.rs`,
+  `config.rs`, `db.rs`, `network.rs` (DoH) và `resolver.rs` (4 lớp). Viết unit test.
+- Phase 2 (Provider & Proxy): Viết trait `Provider`, implement `avs.rs` và
+  `proxy.rs` (Axum HLS + CORS + Rewrite + Streaming). Test phát mượt qua `mpv`.
+- Phase 3 (TUI App): Dựng `ani-tui` bằng Ratatui, test chạy thực tế trên PC & Termux.
+- Phase 4 (Android & Desktop App): Khởi tạo Tauri v2 trong `apps/ani-app`, nối
+  `commands.rs` với `ani-core`, dựng UI React + `hls.js`, cấu hình Android
+  `network_security_config.xml` và build file `.apk` cài test trên điện thoại.
+- Phase 5 (Polish & CI/CD): Hoàn thiện Continue Watching, tối ưu cache, thiết lập
+  GitHub Actions tự build Release (Linux/Win/Mac/Termux/Android APK).
+
+================================================================================
+8. QUY TẮC BẮT BUỘC DÀNH CHO AI AGENT (GOOGLE ANTIGRAVITY / CLAUDE CODE)
+================================================================================
+Chủ dự án (User) sẽ tự viết khung code và logic chính trước. Vai trò của AI Agent
+là hỗ trợ review, debug, tối ưu hóa và viết bổ sung các phần boilerplate.
+
+1. Tôn trọng code của User:
+   - KHÔNG tự ý viết lại toàn bộ kiến trúc hay xóa code của User nếu không được
+     yêu cầu. Luôn giải thích rõ nguyên nhân lỗi trước khi đề xuất sửa.
+2. Idiomatic Rust & An toàn tuyệt đối:
+   - CẤM dùng `.unwrap()` hoặc `.expect()` trong code production (chỉ dùng trong
+     `#[cfg(test)]`).
+   - Dùng `thiserror` trong `ani-core`, `anyhow` trong `ani-tui`, và map lỗi sang
+     `String` rõ ràng trong Tauri Commands.
+   - KHÔNG bao giờ block Tokio async runtime (bọc SQLite bằng `spawn_blocking`,
+     dùng `bytes_stream()` cho proxy thay vì đọc toàn bộ vào RAM).
+3. Tách biệt ranh giới:
+   - `ani-core` KHÔNG ĐƯỢC phụ thuộc vào `ratatui` hay `tauri`.
+   - Mọi logic cào dữ liệu (scraping/HTML) chỉ được nằm trong `providers/`.
+4. Bảo vệ khả năng biên dịch Android & Termux:
+   - Trước khi thêm bất kỳ crate mới nào vào `Cargo.toml`, PHẢI kiểm tra chắc
+     chắn crate đó không kéo theo `openssl-sys` hay thư viện C hệ thống.
+
+================================================================================
+9. CHECKLIST TỰ KIỂM TRA ĐẦY ĐỦ (SELF-VERIFICATION CHECKLIST)
+================================================================================
+[x] Dùng chung 1 lõi Rust (`ani-core`) cho cả TUI (PC/Termux) và App (Android/Desktop).
+[x] Đã có cơ chế tự dò domain 4 lớp + HTML Fingerprint + DoH 1.1.1.1 vượt chặn DNS.
+[x] Đã xử lý triệt để HLS Proxy: CORS cho WebView, Master/Media playlist rewrite,
+    AES-128 `#EXT-X-KEY`, streaming tiết kiệm RAM và cắt header ảnh giả (fake PNG/GIF).
+[x] Đã cấu hình đủ cho Android: `network_security_config.xml` (cleartext localhost),
+    `AndroidManifest.xml` permissions, Lifecycle auto-restart proxy, Fullscreen xoay ngang.
+[x] Đã khóa chặt điều kiện build chéo Android NDK & Termux (`rustls-tls`, `rusqlite/bundled`).
+[x] Đã định nghĩa rõ Data Models, SQLite Schema (WAL mode) và Hợp đồng Tauri Commands.
+[x] Đã có bộ quy tắc nghiêm ngặt cho Google Antigravity và Claude Code.

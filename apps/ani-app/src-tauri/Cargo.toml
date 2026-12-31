@@ -1,0 +1,23 @@
+[package]
+name = "ani-app"
+version = "0.1.0"
+edition = "2021"
+description = "ani-rs Cross-Platform Mobile (Android) & Desktop App powered by Tauri v2 + ani-core"
+authors = ["HoangHaoHanx"]
+license = "MIT"
+
+[lib]
+name = "ani_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ani-core = { path = "../../../crates/ani-core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-os = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
