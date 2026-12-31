@@ -2,6 +2,7 @@
 **/target
 **/node_modules
 **/dist
+**/dist-apk
 apps/ani-app/src-tauri/gen/android/.gradle
 apps/ani-app/src-tauri/gen/android/build
 apps/ani-app/src-tauri/gen/android/app/build
