@@ -36,12 +36,14 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build ani-tui release
-        run: cargo build --release -p ani-tui --target ${{ matrix.target }}
+        run: |
+          cargo build --release -p ani-tui --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/${{ matrix.bin }} target/${{ matrix.target }}/release/${{ matrix.artifact }}
       - name: Upload TUI binary
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+          path: target/${{ matrix.target }}/release/${{ matrix.artifact }}
 
   build-android-apk:
     name: Build Android APK (Tauri v2)
