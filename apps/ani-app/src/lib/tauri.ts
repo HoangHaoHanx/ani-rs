@@ -31,7 +31,7 @@ export interface AnimeDetail {
   episodes: Episode[];
 }
 
-export type StreamFormat = "hls" | "mp4";
+export type StreamFormat = "hls" | "mp4" | "iframe";
 
 export interface ServerOption {
   id: string;

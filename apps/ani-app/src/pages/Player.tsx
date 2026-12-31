@@ -60,9 +60,9 @@ export const Player: React.FC<PlayerPageProps> = ({
         if (cancelled) return;
         setStream(res);
 
-        // Nếu người dùng cấu hình chế độ External Player mặc định (mpv-android / VLC)
+        // Nếu người dùng cấu hình chế độ External Player mặc định (chỉ áp dụng cho luồng HLS/MP4 trực tiếp)
         const cfg = settings ?? (await api.getSettings().catch(() => null));
-        if (cfg?.player_mode === "external") {
+        if (cfg?.player_mode === "external" && res.format !== "iframe") {
           try {
             await api.openExternalPlayer(
               res.proxy_url,
@@ -229,14 +229,16 @@ export const Player: React.FC<PlayerPageProps> = ({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenExternalNow}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200"
-          >
-            <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
-            Mở bằng mpv / VLC
-          </button>
+          {stream.format !== "iframe" && (
+            <button
+              type="button"
+              onClick={handleOpenExternalNow}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
+              Mở bằng mpv / VLC
+            </button>
+          )}
         </div>
       )}
 

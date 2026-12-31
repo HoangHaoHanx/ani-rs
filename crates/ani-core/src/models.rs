@@ -40,6 +40,7 @@ pub struct Episode {
 pub enum StreamFormat {
     Hls,
     Mp4,
+    Iframe,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

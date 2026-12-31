@@ -50,13 +50,12 @@ impl DomainResolver {
             .map(|v| v.contains("challenge"))
             .unwrap_or(false);
 
-        let is_tiny_cf_stub = fetched.status == 403
-            && (lower.contains("cloudflare-static/rocket-loader")
-                || lower.contains("cf-turnstile")
-                || lower.contains("just a moment...")
+        let is_cf_challenge_page = (fetched.status == 403 || fetched.status == 503)
+            && (lower.contains("cf-turnstile")
+                || lower.contains("<title>just a moment...</title>")
                 || lower.contains("/cdn-cgi/challenge-platform/"));
 
-        let anti_bot = has_cf_header || is_tiny_cf_stub;
+        let anti_bot = has_cf_header || is_cf_challenge_page;
 
         // Dấu vân tay đặc trưng của DOM nguồn AnimeVietSub
         let builtin_markers = [
@@ -91,11 +90,7 @@ impl DomainResolver {
         let fingerprints = bundled.map(|b| b.fingerprints).unwrap_or_default();
 
         let started = Instant::now();
-        match self
-            .net
-            .get_text_with_retry(&normalized, Some(&normalized), None)
-            .await
-        {
+        match self.net.probe_domain_fast(&normalized).await {
             Ok(fetched) => {
                 let latency_ms = started.elapsed().as_millis() as u64;
                 let final_origin = origin_string(&fetched.final_url);
@@ -220,31 +215,38 @@ impl DomainResolver {
             }
         }
 
-        // Lớp 2: Kiểm tra cache domain sống trong kv_cache (TTL 12h)
+        // Lớp 2: Sử dụng ngay cache domain sống trong kv_cache (TTL 12h) không cần tải lại trang chủ 160KB mỗi lần bấm!
+        // Nếu domain này chết đột ngột, AniCore sẽ tự invalidate_cached_domain() và dò lại Lớp 3.
         if let Some(cached_json) = self
             .db
             .get_cache(ACTIVE_DOMAIN_CACHE_KEY.to_string())
             .await?
         {
             if let Ok(cached_domain) = serde_json::from_str::<String>(&cached_json) {
-                let status = self.test_domain_connection(&cached_domain).await?;
+                if !cached_domain.is_empty() {
+                    return Ok(cached_domain);
+                }
+            }
+        }
+
+        // Lớp 2.5: Thử nhanh tên miền primary đi kèm (< 1 giây) trước khi phải gọi GitHub Raw / bit.ly
+        if let Ok(bundled) = parse_bundled_domains_config() {
+            if let Ok(status) = self.test_domain_connection(&bundled.primary).await {
                 if status.fingerprint_valid {
-                    if status.normalized_origin != cached_domain {
-                        self.cache_working_domain(&status.normalized_origin).await?;
-                    }
+                    self.cache_working_domain(&status.normalized_origin).await?;
                     return Ok(status.normalized_origin);
                 }
             }
         }
 
-        // Lớp 3 & 4: Tập hợp danh sách ứng viên từ Remote domains.json + Upstream transform.json + Shortlink + Bundled mirrors
+        // Lớp 3 & 4: Tập hợp danh sách ứng viên ưu tiên cao nhất (tối đa 5 ứng viên đầu để không bắt người dùng đợi lâu)
         let candidates = self
             .collect_candidate_domains(&settings.remote_domains_url)
             .await;
         let mut last_anti_bot: Option<(String, String)> = None;
         let mut tried = Vec::new();
 
-        for candidate in candidates {
+        for candidate in candidates.into_iter().take(5) {
             tried.push(candidate.clone());
             let status = self.test_domain_connection(&candidate).await?;
             if status.fingerprint_valid {

@@ -234,6 +234,80 @@ impl NetworkClient {
         headers
     }
 
+    /// Nhận diện phản hồi khởi tạo session cookie lần đầu của AnimeVietSub:
+    /// Server trả HTTP 403 kèm `Set-Cookie: server_name_session=...` và `<script>window.location.href="/";</script>`.
+    /// Đây KHÔNG phải CAPTCHA/Anti-Bot mà là bước cấp cookie phiên bình thường.
+    fn is_session_cookie_bootstrap(status: u16, headers: &HeaderMap, body: &str) -> bool {
+        if status != 403 {
+            return false;
+        }
+        let lower = body.to_lowercase();
+        if lower.contains("cf-turnstile")
+            || lower.contains("<title>just a moment...</title>")
+            || lower.contains("/cdn-cgi/challenge-platform/")
+        {
+            return false;
+        }
+        headers.contains_key(reqwest::header::SET_COOKIE)
+            || (body.len() < 1200 && lower.contains("window.location.href"))
+    }
+
+    /// Gửi request GET thăm dò nhanh (timeout 4 giây, không lặp lại nhiều lần trên mirror chết),
+    /// nhưng vẫn hỗ trợ tự nhận session cookie nếu mirror đó đang sống.
+    pub async fn probe_domain_fast(&self, origin_url: &str) -> CoreResult<FetchedText> {
+        let headers = self.build_default_headers(Some(origin_url)).await;
+        let resp = self
+            .client
+            .get(origin_url)
+            .headers(headers.clone())
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .map_err(|e| CoreError::Network(format!("Thăm dò {origin_url} thất bại: {e}")))?;
+
+        let status = resp.status().as_u16();
+        let final_url = resp.url().clone();
+        let resp_headers = resp.headers().clone();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| CoreError::Network(format!("Lỗi đọc phản hồi {origin_url}: {e}")))?;
+
+        if Self::is_session_cookie_bootstrap(status, &resp_headers, &body) {
+            let retry_url = final_url.to_string();
+            let resp2 = self
+                .client
+                .get(&retry_url)
+                .headers(headers)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+                .map_err(|e| {
+                    CoreError::Network(format!("Lỗi nạp lại sau khi nhận session cookie: {e}"))
+                })?;
+            let status2 = resp2.status().as_u16();
+            let final_url2 = resp2.url().clone();
+            let resp_headers2 = resp2.headers().clone();
+            let body2 = resp2
+                .text()
+                .await
+                .map_err(|e| CoreError::Network(format!("Lỗi đọc nội dung {retry_url}: {e}")))?;
+            return Ok(FetchedText {
+                body: body2,
+                final_url: final_url2,
+                status: status2,
+                headers: resp_headers2,
+            });
+        }
+
+        Ok(FetchedText {
+            body,
+            final_url,
+            status,
+            headers: resp_headers,
+        })
+    }
+
     pub async fn get_text_with_retry(
         &self,
         url: &str,
@@ -261,6 +335,31 @@ impl NetworkClient {
                     let body = resp.text().await.map_err(|e| {
                         CoreError::Network(format!("Lỗi đọc nội dung từ {url}: {e}"))
                     })?;
+
+                    // Nếu là phản hồi cấp session cookie lần đầu (HTTP 403 + Set-Cookie + window.location.href="/"),
+                    // khởi động phiên tại trang gốc (nếu đang gọi trang con) rồi gửi lại ngay với cookie vừa lưu!
+                    if Self::is_session_cookie_bootstrap(status, &resp_headers, &body) {
+                        if !resp_headers.contains_key(reqwest::header::SET_COOKIE) {
+                            let root = format!("{}/", origin_string(&final_url));
+                            let _ = self.client.get(&root).headers(headers.clone()).send().await;
+                        }
+                        if let Ok(resp2) =
+                            self.client.get(url).headers(headers.clone()).send().await
+                        {
+                            let status2 = resp2.status().as_u16();
+                            let final_url2 = resp2.url().clone();
+                            let resp_headers2 = resp2.headers().clone();
+                            let body2 = resp2.text().await.map_err(|e| {
+                                CoreError::Network(format!("Lỗi đọc nội dung từ {url}: {e}"))
+                            })?;
+                            return Ok(FetchedText {
+                                body: body2,
+                                final_url: final_url2,
+                                status: status2,
+                                headers: resp_headers2,
+                            });
+                        }
+                    }
 
                     return Ok(FetchedText {
                         body,
@@ -314,6 +413,33 @@ impl NetworkClient {
                     let body = resp.text().await.map_err(|e| {
                         CoreError::Network(format!("Lỗi đọc phản hồi POST {url}: {e}"))
                     })?;
+
+                    if Self::is_session_cookie_bootstrap(status, &resp_headers, &body) {
+                        let root = format!("{}/", origin_string(&final_url));
+                        let _ = self.client.get(&root).headers(headers.clone()).send().await;
+                        if let Ok(resp2) = self
+                            .client
+                            .post(url)
+                            .headers(headers.clone())
+                            .form(form)
+                            .send()
+                            .await
+                        {
+                            let status2 = resp2.status().as_u16();
+                            let final_url2 = resp2.url().clone();
+                            let resp_headers2 = resp2.headers().clone();
+                            let body2 = resp2.text().await.map_err(|e| {
+                                CoreError::Network(format!("Lỗi đọc phản hồi POST {url}: {e}"))
+                            })?;
+                            return Ok(FetchedText {
+                                body: body2,
+                                final_url: final_url2,
+                                status: status2,
+                                headers: resp_headers2,
+                            });
+                        }
+                    }
+
                     return Ok(FetchedText {
                         body,
                         final_url,

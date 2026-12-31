@@ -33,6 +33,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const appliedSeekRef = useRef(false);
+  const iframeElapsedRef = useRef(initialPositionSec);
   const lastTapRef = useRef<{ time: number; side: "left" | "right" | "center" }>({
     time: 0,
     side: "center",
@@ -55,19 +56,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     setEffectiveUrl(streamUrl);
     appliedSeekRef.current = false;
+    iframeElapsedRef.current = initialPositionSec;
     setErrorMsg(null);
-  }, [streamUrl]);
+    setIsBuffering(true);
+  }, [streamUrl, initialPositionSec]);
 
   const reportCurrentProgress = useCallback(() => {
+    if (format === "iframe") {
+      onSaveProgress(Math.max(1, Math.floor(iframeElapsedRef.current)), 0);
+      return;
+    }
     const v = videoRef.current;
     if (!v || Number.isNaN(v.currentTime) || v.currentTime < 2) return;
     const pos = Math.floor(v.currentTime);
     const dur = Number.isFinite(v.duration) ? Math.floor(v.duration) : 0;
     onSaveProgress(pos, dur);
-  }, [onSaveProgress]);
+  }, [format, onSaveProgress]);
 
-  // Khởi tạo hls.js / Native Video qua Local HLS Proxy
+  // Lưu lịch sử tập đang xem khi phát qua chế độ nhúng Iframe WebView (DU / DU #2 / HDX)
   useEffect(() => {
+    if (format !== "iframe") return;
+    onSaveProgress(Math.max(1, Math.floor(iframeElapsedRef.current)), 0);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        iframeElapsedRef.current += 10;
+        onSaveProgress(Math.floor(iframeElapsedRef.current), 0);
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [format, effectiveUrl, onSaveProgress]);
+
+  // Khởi tạo hls.js / Native Video qua Local HLS Proxy (khi format là hls hoặc mp4)
+  useEffect(() => {
+    if (format === "iframe") return;
     const video = videoRef.current;
     if (!video || !effectiveUrl) return;
 
@@ -89,7 +110,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (format === "hls" && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
-        // Giới hạn bộ đệm vừa phải để tiết kiệm RAM trên điện thoại cấu hình vừa
         maxBufferLength: 30,
         maxMaxBufferLength: 60,
         backBufferLength: 15,
@@ -101,15 +121,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         applyInitialSeek();
-        video.play().catch(() => {
-          // Trình duyệt chờ tương tác người dùng
-        });
+        video.play().catch(() => {});
       });
 
       hls.on(Hls.Events.ERROR, async (_evt, data) => {
         if (!data.fatal) return;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          // Kiểm tra xem Local HLS Proxy có bị OS đóng khi chuyển app không
           try {
             const recovered = await verifyOrRestartProxy(effectiveUrl);
             if (recovered.updatedStreamUrl && recovered.updatedStreamUrl !== effectiveUrl) {
@@ -142,8 +159,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [effectiveUrl, format, initialPositionSec, reportCurrentProgress]);
 
-  // Lưu tiến độ định kỳ mỗi 10 giây (Đặc tả Mục 5.A.4)
+  // Lưu tiến độ định kỳ mỗi 10 giây cho trình phát HLS/MP4
   useEffect(() => {
+    if (format === "iframe") return;
     const timer = window.setInterval(() => {
       const v = videoRef.current;
       if (v && !v.paused) {
@@ -151,10 +169,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     }, 10_000);
     return () => window.clearInterval(timer);
-  }, [reportCurrentProgress]);
+  }, [format, reportCurrentProgress]);
 
   // Android Lifecycle: khi quay lại app từ nền, kiểm tra /health của Local HLS Proxy
   useEffect(() => {
+    if (format === "iframe") return;
     const handleVisibility = async () => {
       if (document.visibilityState === "hidden") {
         reportCurrentProgress();
@@ -179,7 +198,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
-  }, [effectiveUrl, initialPositionSec, reportCurrentProgress]);
+  }, [format, effectiveUrl, initialPositionSec, reportCurrentProgress]);
 
   // Theo dõi trạng thái Fullscreen & tự động khóa xoay ngang trên Mobile
   useEffect(() => {
@@ -210,11 +229,50 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         await document.exitFullscreen();
       }
     } catch {
-      // Fallback cho iOS/WebView cũ
       const v = videoRef.current as HTMLVideoElement & { webkitEnterFullscreen?: () => void };
       v?.webkitEnterFullscreen?.();
     }
   };
+
+  if (format === "iframe") {
+    return (
+      <div
+        ref={containerRef}
+        className="relative w-full aspect-video bg-black rounded-2xl overflow-hidden border border-zinc-800 shadow-2xl"
+      >
+        <iframe
+          key={effectiveUrl}
+          src={effectiveUrl}
+          title={title}
+          allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+          allowFullScreen
+          referrerPolicy="no-referrer-when-downgrade"
+          onLoad={() => setIsBuffering(false)}
+          className="h-full w-full border-0 bg-black"
+        />
+
+        {/* Nút xoay ngang Toàn màn hình nổi góc phải trên (chống vướng nút điều khiển của JWPlayer bên dưới) */}
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          title="Toàn màn hình (Xoay ngang)"
+          className="absolute top-2.5 right-2.5 z-10 rounded-lg bg-black/65 hover:bg-violet-600/90 p-2 text-white backdrop-blur-sm border border-white/10 transition-colors"
+        >
+          {isFullscreen ? (
+            <Minimize className="w-4 h-4" />
+          ) : (
+            <Maximize className="w-4 h-4" />
+          )}
+        </button>
+
+        {isBuffering && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45">
+            <Loader2 className="w-9 h-9 text-violet-400 animate-spin" />
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const seekBy = (deltaSec: number) => {
     const v = videoRef.current;
@@ -225,7 +283,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     window.setTimeout(() => setSeekBadge(null), 650);
   };
 
-  // Xử lý chạm đúp trái/phải (+/- 10s) & vuốt dọc chỉnh độ sáng/âm lượng
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length !== 1) return;
     const touch = e.touches[0];
@@ -308,7 +365,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         className="h-full w-full object-contain bg-black"
       />
 
-      {/* Tiêu đề & nút điều khiển nhanh góc trên */}
       <div className="pointer-events-none absolute top-0 inset-x-0 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-3.5 py-2.5">
         <p className="text-xs sm:text-sm font-medium text-zinc-100 truncate pr-4">
           {title}
@@ -345,7 +401,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       </div>
 
-      {/* Hiệu ứng chạm đúp tua +/- 10s */}
       {seekBadge && (
         <div
           className={`pointer-events-none absolute top-1/2 -translate-y-1/2 ${
@@ -356,7 +411,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* HUD Độ sáng / Âm lượng khi vuốt cảm ứng */}
       {hudOverlay && (
         <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-full bg-black/80 px-3.5 py-1.5 text-xs font-semibold text-white border border-zinc-700">
           {hudOverlay.startsWith("Độ sáng") ? (
@@ -368,14 +422,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Spinner nạp luồng */}
       {isBuffering && !errorMsg && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30">
           <Loader2 className="w-9 h-9 text-violet-400 animate-spin" />
         </div>
       )}
 
-      {/* Báo lỗi luồng phát */}
       {errorMsg && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/85 p-5 text-center">
           <AlertTriangle className="w-9 h-9 text-amber-400 mb-2" />

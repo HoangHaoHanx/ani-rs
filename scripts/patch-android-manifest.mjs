@@ -5,6 +5,9 @@
  *  1. res/xml/network_security_config.xml (cho phép cleartext HTTP tới 127.0.0.1 & localhost)
  *  2. AndroidManifest.xml có quyền INTERNET, ACCESS_NETWORK_STATE, WAKE_LOCK
  *  3. Thẻ <application> khai báo android:networkSecurityConfig="@xml/network_security_config"
+ *  4. MainActivity.kt bật Third-Party Cookies cho WebView (cần cho player stream.googleapiscdn.com),
+ *     MIXED_CONTENT_COMPATIBILITY_MODE (cho Local HLS Proxy 127.0.0.1), giữ sáng màn hình,
+ *     và chặn popup quảng cáo mở đè lên giao diện ứng dụng.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -18,6 +21,10 @@ const androidMainDir = path.join(
 const xmlDir = path.join(androidMainDir, "res/xml");
 const netSecPath = path.join(xmlDir, "network_security_config.xml");
 const manifestPath = path.join(androidMainDir, "AndroidManifest.xml");
+const mainActivityPath = path.join(
+  androidMainDir,
+  "java/io/hoanghaohanx/anirs/MainActivity.kt"
+);
 
 fs.mkdirSync(xmlDir, { recursive: true });
 fs.writeFileSync(
@@ -58,11 +65,46 @@ if (fs.existsSync(manifestPath)) {
     );
   }
 
-  // Xóa usesCleartextTraffic cứng nếu template Tauri sinh ra để tuân thủ domain-config riêng cho localhost
-  xml = xml.replace(/android:usesCleartextTraffic="[^"]*"/g, 'android:usesCleartextTraffic="false"');
+  xml = xml.replace(
+    /android:usesCleartextTraffic="[^"]*"/g,
+    'android:usesCleartextTraffic="false"'
+  );
 
   fs.writeFileSync(manifestPath, xml, "utf8");
-  console.log("[patch-android-manifest] Patched AndroidManifest.xml & network_security_config.xml successfully.");
-} else {
-  console.log("[patch-android-manifest] network_security_config.xml written; AndroidManifest.xml not yet generated.");
+  console.log(
+    "[patch-android-manifest] Patched AndroidManifest.xml & network_security_config.xml."
+  );
+}
+
+if (fs.existsSync(mainActivityPath)) {
+  fs.writeFileSync(
+    mainActivityPath,
+    `package io.hoanghaohanx.anirs
+
+import android.os.Bundle
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebSettings
+import android.webkit.WebView
+
+class MainActivity : TauriActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    CookieManager.getInstance().setAcceptCookie(true)
+    CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+    webView.settings.mediaPlaybackRequiresUserGesture = false
+    webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+    webView.settings.javaScriptCanOpenWindowsAutomatically = false
+    webView.settings.setSupportMultipleWindows(true)
+  }
+}
+`,
+    "utf8"
+  );
+  console.log("[patch-android-manifest] Patched MainActivity.kt WebView settings.");
 }

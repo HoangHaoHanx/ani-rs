@@ -87,10 +87,9 @@ impl AvsProvider {
 
     fn check_not_blocked(fetched: &FetchedText) -> CoreResult<()> {
         let lower = fetched.body.to_lowercase();
-        let is_cf_block = fetched.status == 403
-            && (lower.contains("cloudflare-static/rocket-loader")
-                || lower.contains("cf-turnstile")
-                || lower.contains("just a moment...")
+        let is_cf_block = (fetched.status == 403 || fetched.status == 503)
+            && (lower.contains("cf-turnstile")
+                || lower.contains("<title>just a moment...</title>")
                 || lower.contains("/cdn-cgi/challenge-platform/"));
         if is_cf_block {
             return Err(CoreError::AntiBotBlocked {
@@ -339,12 +338,15 @@ impl AvsProvider {
             .map(|u| Self::normalize_url(base_url, u))
             .unwrap_or_default();
 
-        let banner_url = Self::sel(".TPostBg img")
-            .and_then(|s| doc.select(&s).next())
-            .and_then(|img| {
-                img.value()
-                    .attr("src")
-                    .or_else(|| img.value().attr("data-src"))
+        let banner_url = Self::sel(".TPost.Single .TPostBg img, .TPostBg img")
+            .and_then(|s| {
+                doc.select(&s)
+                    .filter_map(|img| {
+                        img.value()
+                            .attr("src")
+                            .or_else(|| img.value().attr("data-src"))
+                    })
+                    .find(|src| !src.contains("cast-image"))
             })
             .map(|u| Self::normalize_url(base_url, u))
             .filter(|s| !s.is_empty());
@@ -590,6 +592,40 @@ impl AvsProvider {
         Ok(Some((playlist_url, decrypted)))
     }
 
+    async fn fetch_backup_servers_ajax(
+        &self,
+        base_url: &str,
+        ep_url: &str,
+        episode_numeric_id: &str,
+    ) -> Vec<DiscoveredServer> {
+        if episode_numeric_id.trim().is_empty() {
+            return Vec::new();
+        }
+        let ajax_url = format!("{}/ajax/player", base_url.trim_end_matches('/'));
+        let Ok(resp) = self
+            .net
+            .post_form_with_retry(
+                &ajax_url,
+                &[("episodeId", episode_numeric_id), ("backup", "1")],
+                Some(ep_url),
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+
+        #[derive(Deserialize)]
+        struct BackupHtmlResp {
+            #[serde(default)]
+            html: String,
+        }
+
+        let Ok(parsed) = serde_json::from_str::<BackupHtmlResp>(&resp.body) else {
+            return Vec::new();
+        };
+        parse_backup_anchor_html(&parsed.html, episode_numeric_id)
+    }
+
     async fn resolve_ajax_player(
         &self,
         base_url: &str,
@@ -597,6 +633,7 @@ impl AvsProvider {
         ep_id: &str,
         play: &str,
         hash: &str,
+        sv: &str,
     ) -> CoreResult<(String, Option<String>, StreamFormat)> {
         let ajax_url = format!("{}/ajax/player", base_url.trim_end_matches('/'));
         let resp = self
@@ -607,6 +644,7 @@ impl AvsProvider {
                     ("id", ep_id),
                     ("play", play),
                     ("link", hash),
+                    ("sv", sv),
                     ("backuplinks", "1"),
                 ],
                 Some(ep_url),
@@ -622,21 +660,31 @@ impl AvsProvider {
         match parsed.link {
             Some(AjaxLinkField::Single(iframe_or_url)) => {
                 let clean = iframe_or_url.replace("\\/", "/");
-                if parsed.play_tech.as_deref() == Some("iframe") && clean.starts_with("http") {
-                    // Nếu iframe là player v1.35+, thử tải và giải mã
+                let play_tech = parsed.play_tech.as_deref().unwrap_or("");
+                let is_iframe_tech = play_tech.eq_ignore_ascii_case("iframe")
+                    || play_tech.eq_ignore_ascii_case("embed");
+
+                if is_iframe_tech && clean.starts_with("http") {
+                    // Thử giải mã trực tiếp sang .m3u8 nếu player trang con không bật Cloudflare challenge
                     let fake_html = format!(r#"PLAYER_DATA = {{"link":"{clean}"}}"#);
-                    if let Some((pl_url, raw_m3u8)) = self
+                    if let Ok(Some((pl_url, raw_m3u8))) = self
                         .resolve_player_v135_from_html(base_url, &fake_html)
-                        .await?
+                        .await
                     {
                         return Ok((pl_url, Some(raw_m3u8), StreamFormat::Hls));
                     }
+                    // Nếu player dùng WebView Crypto / Cloudflare browser check (như stream.googleapiscdn.com / abyssplayer),
+                    // trả về chế độ Iframe để nhúng phát mượt trực tiếp trong Chromium WebView của App!
+                    return Ok((clean, None, StreamFormat::Iframe));
                 }
+
                 let full_url = Self::normalize_url(base_url, &clean);
                 let fmt = if full_url.contains(".mp4") {
                     StreamFormat::Mp4
-                } else {
+                } else if full_url.contains(".m3u8") {
                     StreamFormat::Hls
+                } else {
+                    StreamFormat::Iframe
                 };
                 Ok((full_url, None, fmt))
             }
@@ -842,13 +890,29 @@ impl Provider for AvsProvider {
                 .await?;
             Self::check_not_blocked(&ep_fetched)?;
 
-            // Quét danh sách các server khả dụng trên trang xem phim (#links-backup hoặc #list-server)
-            let discovered_servers = discover_episode_servers(
-                &ep_fetched.body,
-                fallback_data_id,
-                fallback_play,
-                fallback_hash,
-            );
+            // Lấy episodeID số thực tế từ trang (vd: filmInfo.episodeID = parseInt('115966')) nếu chưa có
+            let detected_ep_num_id = if !fallback_data_id.is_empty() {
+                fallback_data_id.to_string()
+            } else {
+                Regex::new(r#"filmInfo\.episodeID\s*=\s*parseInt\(['"](\d+)['"]\)"#)
+                    .ok()
+                    .and_then(|re| re.captures(&ep_fetched.body))
+                    .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
+                    .unwrap_or_default()
+            };
+
+            // 1. Gọi LoadLinksBackup (POST /ajax/player episodeId=...&backup=1) để lấy đủ DU, DU #2, HDX(ADS)
+            let mut discovered_servers = self
+                .fetch_backup_servers_ajax(base_url, &ep_url, &detected_ep_num_id)
+                .await;
+            if discovered_servers.is_empty() {
+                discovered_servers = discover_episode_servers(
+                    &ep_fetched.body,
+                    &detected_ep_num_id,
+                    fallback_play,
+                    fallback_hash,
+                );
+            }
 
             let chosen_idx = if let Some(req_srv) = server_id {
                 discovered_servers
@@ -872,7 +936,7 @@ impl Provider for AvsProvider {
             if server_options.is_empty() {
                 server_options.push(ServerOption {
                     id: "auto".to_string(),
-                    name: "Server Chính (HLS)".to_string(),
+                    name: "DU".to_string(),
                     is_active: true,
                 });
             }
@@ -883,8 +947,11 @@ impl Provider for AvsProvider {
                 format!("{}/", base_url.trim_end_matches('/')),
             );
 
-            // 1. Ưu tiên thử PLAYER_DATA v1.35+ nếu người dùng chưa ép đổi sang backup server khác
-            if server_id.is_none() || server_id == Some("auto") || chosen_idx == 0 {
+            // 2. Nếu người dùng đang chọn server mặc định (DU / đầu tiên), ưu tiên đọc PLAYER_DATA có sẵn trên trang
+            let is_default_server =
+                server_id.is_none() || server_id == Some("auto") || chosen_idx == 0;
+
+            if is_default_server {
                 if let Ok(Some((pl_url, raw_m3u8))) = self
                     .resolve_player_v135_from_html(base_url, &ep_fetched.body)
                     .await
@@ -897,9 +964,20 @@ impl Provider for AvsProvider {
                         servers: server_options,
                     });
                 }
+
+                // Nếu trang có sẵn PLAYER_DATA playTech="iframe" (stream.googleapiscdn.com), phát thẳng qua WebView Iframe
+                if let Some(inline_iframe) = extract_inline_player_iframe_url(&ep_fetched.body) {
+                    return Ok(StreamSource {
+                        url: inline_iframe,
+                        raw_m3u8: None,
+                        headers,
+                        format: StreamFormat::Iframe,
+                        servers: server_options,
+                    });
+                }
             }
 
-            // 2. Thử gọi /ajax/player với server đã chọn
+            // 3. Gọi /ajax/player với server đã chọn (ví dụ khi bấm sang DU #2 có sv=2 hoặc HDX(ADS) embed)
             if let Some(chosen) = discovered_servers.get(chosen_idx) {
                 if !chosen.data_id.is_empty() && !chosen.hash.is_empty() {
                     if let Ok((stream_url, raw_m3u8, format)) = self
@@ -909,6 +987,7 @@ impl Provider for AvsProvider {
                             &chosen.data_id,
                             &chosen.play,
                             &chosen.hash,
+                            &chosen.sv,
                         )
                         .await
                     {
@@ -952,6 +1031,65 @@ struct DiscoveredServer {
     data_id: String,
     play: String,
     hash: String,
+    sv: String,
+}
+
+fn extract_inline_player_iframe_url(html: &str) -> Option<String> {
+    let re = Regex::new(r#"PLAYER_DATA[^\n]*?"link"\s*:\s*"(https?:[^"]+)""#).ok()?;
+    let caps = re.captures(html)?;
+    let raw = caps.get(1)?.as_str().replace("\\/", "/");
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
+fn parse_backup_anchor_html(fragment_html: &str, fallback_data_id: &str) -> Vec<DiscoveredServer> {
+    let doc = Html::parse_fragment(fragment_html);
+    let Ok(a_sel) = Selector::parse("a[data-href], a[data-hash]") else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for (i, a) in doc.select(&a_sel).enumerate() {
+        let data_id = a
+            .value()
+            .attr("data-id")
+            .unwrap_or(fallback_data_id)
+            .trim()
+            .to_string();
+        let play = a
+            .value()
+            .attr("data-play")
+            .unwrap_or("api")
+            .trim()
+            .to_string();
+        let sv = a.value().attr("data-sv").unwrap_or("0").trim().to_string();
+        let hash = a
+            .value()
+            .attr("data-hash")
+            .or_else(|| a.value().attr("data-href"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let label = a.text().collect::<String>().trim().to_string();
+        let name = if label.is_empty() {
+            format!("Server {}", i + 1)
+        } else {
+            label
+        };
+        if !hash.is_empty() {
+            list.push(DiscoveredServer {
+                id: format!("srv_{i}_{play}_{sv}"),
+                name,
+                data_id,
+                play,
+                hash,
+                sv,
+            });
+        }
+    }
+    list
 }
 
 fn discover_episode_servers(
@@ -979,6 +1117,7 @@ fn discover_episode_servers(
                 .unwrap_or("api")
                 .trim()
                 .to_string();
+            let sv = a.value().attr("data-sv").unwrap_or("0").trim().to_string();
             let hash = a
                 .value()
                 .attr("data-hash")
@@ -994,11 +1133,12 @@ fn discover_episode_servers(
             };
             if !hash.is_empty() {
                 list.push(DiscoveredServer {
-                    id: format!("srv_{i}_{play}"),
+                    id: format!("srv_{i}_{play}_{sv}"),
                     name,
                     data_id,
                     play,
                     hash,
+                    sv,
                 });
             }
         }
@@ -1006,11 +1146,12 @@ fn discover_episode_servers(
 
     if list.is_empty() && !fallback_data_id.is_empty() && !fallback_hash.is_empty() {
         list.push(DiscoveredServer {
-            id: format!("srv_0_{fallback_play}"),
-            name: format!("Server {}", fallback_play.to_uppercase()),
+            id: format!("srv_0_{fallback_play}_0"),
+            name: "DU".to_string(),
             data_id: fallback_data_id.to_string(),
             play: fallback_play.to_string(),
             hash: fallback_hash.to_string(),
+            sv: "0".to_string(),
         });
     }
 

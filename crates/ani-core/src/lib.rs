@@ -144,12 +144,38 @@ impl AniCore {
 
     pub async fn search_anime(&self, query: &str, page: u32) -> CoreResult<Vec<AnimeItem>> {
         let domain = self.active_domain().await?;
-        self.inner.provider.search(&domain, query, page).await
+        match self.inner.provider.search(&domain, query, page).await {
+            Ok(res) => Ok(res),
+            Err(first_err) => {
+                let _ = self.inner.resolver.invalidate_cached_domain().await;
+                if let Ok(new_domain) = self.active_domain().await {
+                    if new_domain != domain {
+                        return self.inner.provider.search(&new_domain, query, page).await;
+                    }
+                }
+                Err(first_err)
+            }
+        }
     }
 
     pub async fn get_anime_detail(&self, anime_id: &str) -> CoreResult<AnimeDetail> {
         let domain = self.active_domain().await?;
-        self.inner.provider.fetch_detail(&domain, anime_id).await
+        match self.inner.provider.fetch_detail(&domain, anime_id).await {
+            Ok(res) => Ok(res),
+            Err(first_err) => {
+                let _ = self.inner.resolver.invalidate_cached_domain().await;
+                if let Ok(new_domain) = self.active_domain().await {
+                    if new_domain != domain {
+                        return self
+                            .inner
+                            .provider
+                            .fetch_detail(&new_domain, anime_id)
+                            .await;
+                    }
+                }
+                Err(first_err)
+            }
+        }
     }
 
     pub async fn get_stream_url(
@@ -189,6 +215,7 @@ impl AniCore {
                         .wrap_direct_media_url(&source.url, Some(&referer))
                         .await?
                 }
+                StreamFormat::Iframe => source.url.clone(),
             }
         };
 
