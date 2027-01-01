@@ -1,10 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for ani-rs Desktop & Android",
+  "description": "Default capabilities for ani-rs Desktop & Android (including Fullscreen & Always-on-Top PiP)",
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:default",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-size",
     "os:default",
     "opener:default"
   ]

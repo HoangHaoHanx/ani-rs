@@ -54,7 +54,7 @@ fn draw_top_bar(frame: &mut Frame<'_>, app: &App, area: Rect) {
     // Dùng chuỗi sở hữu an toàn (không leak bộ nhớ qua mỗi frame!)
     let block_title = match app.input_mode {
         InputMode::Normal => format!(
-            " ani-rs TUI │ Nguồn: {} │ [/] Tìm  [u] Dán link mới  [g] Home ",
+            " ani-rs TUI [BETA] │ Nguồn: {} │ [/] Tìm  [u] Dán link mới  [g] Home ",
             app.active_domain
         ),
         _ => title.to_string(),

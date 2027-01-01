@@ -94,7 +94,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "ani-core"
-version = "0.1.0"
+version = "0.1.2-beta.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "ani-tui"
-version = "0.1.0"
+version = "0.1.2-beta.1"
 dependencies = [
  "ani-core",
  "anyhow",

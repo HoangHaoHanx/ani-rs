@@ -101,8 +101,11 @@ export const App: React.FC = () => {
               <span className="text-base font-extrabold tracking-tight text-white">
                 ani-rs
               </span>
-              <span className="ml-2 hidden sm:inline-block rounded-md bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
-                Rust Core + HLS Proxy
+              <span className="ml-1.5 inline-block rounded-md bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                Beta
+              </span>
+              <span className="ml-1.5 hidden sm:inline-block rounded-md bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+                v0.1.2-beta.1
               </span>
             </div>
           </button>

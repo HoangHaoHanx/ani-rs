@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ExternalLink,
+  Maximize,
+  PictureInPicture2,
   Server,
   SkipBack,
   SkipForward,
@@ -15,7 +17,7 @@ import {
   type Episode,
   type PlayableStream,
 } from "../lib/tauri";
-import { VideoPlayer } from "../components/VideoPlayer";
+import { VideoPlayer, type VideoPlayerHandle } from "../components/VideoPlayer";
 import { EpisodeGrid } from "../components/EpisodeGrid";
 
 interface PlayerPageProps {
@@ -33,6 +35,7 @@ export const Player: React.FC<PlayerPageProps> = ({
   onBackToDetail,
   onChangeEpisode,
 }) => {
+  const playerHandleRef = useRef<VideoPlayerHandle | null>(null);
   const [stream, setStream] = useState<PlayableStream | null>(null);
   const [selectedServer, setSelectedServer] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -60,7 +63,6 @@ export const Player: React.FC<PlayerPageProps> = ({
         if (cancelled) return;
         setStream(res);
 
-        // Nếu người dùng cấu hình chế độ External Player mặc định (chỉ áp dụng cho luồng HLS/MP4 trực tiếp)
         const cfg = settings ?? (await api.getSettings().catch(() => null));
         if (cfg?.player_mode === "external" && res.format !== "iframe") {
           try {
@@ -131,11 +133,9 @@ export const Player: React.FC<PlayerPageProps> = ({
         initialPositionSec,
         settings?.external_player_pkg || "is.xyz.mpv"
       );
-      setExtPlayerNotice("Đã gửi Intent mở luồng qua trình phát ngoài (mpv / VLC).");
+      setExtPlayerNotice("Đã mở trình phát rời.");
     } catch (err) {
-      setExtPlayerNotice(
-        err instanceof Error ? err.message : String(err)
-      );
+      setExtPlayerNotice(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -170,12 +170,11 @@ export const Player: React.FC<PlayerPageProps> = ({
         </div>
       </div>
 
-      {/* Khung Video Player */}
       {loading && (
         <div className="aspect-video w-full rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col items-center justify-center gap-2">
           <Loader2 className="w-8 h-8 text-violet-400 animate-spin" />
           <p className="text-xs text-zinc-400">
-            Đang giải mã luồng HLS & khởi tạo Local Proxy cho Tập {episode.name}...
+            Đang tải luồng phát cho Tập {episode.name}...
           </p>
         </div>
       )}
@@ -189,6 +188,7 @@ export const Player: React.FC<PlayerPageProps> = ({
 
       {!loading && stream && (
         <VideoPlayer
+          ref={playerHandleRef}
           streamUrl={stream.proxy_url}
           format={stream.format}
           title={`${detail.title} — Tập ${episode.name}`}
@@ -206,7 +206,7 @@ export const Player: React.FC<PlayerPageProps> = ({
         </div>
       )}
 
-      {/* Thanh chọn Server & mở External Player (mpv-android / VLC) */}
+      {/* Thanh chọn Server + Nút Full màn hình + Hình trong hình (PiP) + Mở rời */}
       {stream && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-zinc-900/90 border border-zinc-800 p-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -229,20 +229,39 @@ export const Player: React.FC<PlayerPageProps> = ({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenExternalNow}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200"
-          >
-            <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
-            {stream.format === "iframe"
-              ? "Mở cửa sổ Player rời"
-              : "Mở bằng mpv / VLC"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => playerHandleRef.current?.toggleFullscreen()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors"
+            >
+              <Maximize className="w-3.5 h-3.5" />
+              Toàn màn hình
+            </button>
+
+            <button
+              type="button"
+              onClick={() => playerHandleRef.current?.togglePip()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5 text-violet-400" />
+              Hình trong hình
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenExternalNow}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
+              {stream.format === "iframe"
+                ? "Mở cửa sổ rời"
+                : "Mở bằng mpv / VLC"}
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Lưới chọn nhanh tập khác */}
       <EpisodeGrid
         episodes={detail.episodes}
         activeEpId={episode.id}
